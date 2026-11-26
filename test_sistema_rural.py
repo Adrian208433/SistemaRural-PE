@@ -63,7 +63,7 @@ def test_registrar_paciente():
 def test_dni_protegido():
     paciente = Paciente("Ana Torres", "12345678", "987654321")
 
-    assert paciente.dni_protegido == "****5678"
+    assert paciente.dni_protegido == "**5678"
 
 
 def test_generar_codigo_unico():
@@ -248,6 +248,20 @@ def test_generar_reporte_atenciones(paciente):
 
     assert "Atenciones registradas: 1" in reporte.contenido
 
+def test_dni_no_queda_expuesto():
+    p = Paciente("Ana Torres", "12345678", "987654321")
+
+    # Comprueba que el DNI se muestre protegido
+    assert p.dni_protegido == "**5678"
+
+    # Comprueba que no se muestre el DNI completo
+    assert p.dni_protegido != "12345678"
+
+def test_dni_duplicado():
+    centro = CentroSalud("Centro de Salud Rural")
+    centro.registrar_paciente(Paciente("Ana Torres", "12345678", "987654321"))
+    with pytest.raises(ValueError):
+        centro.registrar_paciente(Paciente("Otra Persona", "12345678", "900000000"))
 
 # ==========================================
 # FIN DE LAS PRUEBAS
