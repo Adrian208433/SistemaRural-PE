@@ -1,4 +1,3 @@
-
 import hashlib
 import tkinter as tk
 from tkinter import ttk, messagebox
@@ -45,11 +44,6 @@ def generar_codigo(prefijo):
     return f"{prefijo}-{uuid4().hex[:8].upper()}"
 
 
-def resumir_dni(dni):
-    """Oculta parte del DNI al mostrarlo en pantalla."""
-    return "*" * 4 + dni[-4:]
-
-
 def crear_hash(clave, salt=None):
     """Genera un hash seguro para las contrasenas."""
     salt = salt or urandom(16)
@@ -92,23 +86,29 @@ def proteger_dni(dni):
 # ==========================================================
 
 class Persona(ABC):
-    """Clase abstracta con los datos comunes de una persona."""
+    """
+    Clase abstracta con los datos comunes de una persona.
+
+    El DNI nunca se conserva en texto plano: solo se guarda
+    su hash HMAC y los ultimos cuatro digitos para mostrarlos.
+    """
 
     def __init__(self, nombre, dni, telefono):
+        dni = validar_dni(dni)
+
         self._nombre = validar_texto(nombre, "nombre")
-        self._dni = validar_dni(dni)
+        self._telefono = validar_texto(telefono, "telefono")
 
         self.__dni_hash = proteger_dni(dni)
         self.__dni_ultimos = dni[-4:]
 
-        self._telefono = validar_texto(
-            telefono,
-            "telefono"
-        )
-
     @property
     def nombre(self):
         return self._nombre
+
+    @property
+    def telefono(self):
+        return self._telefono
 
     @property
     def dni_hash(self):
@@ -116,7 +116,37 @@ class Persona(ABC):
 
     @property
     def dni_protegido(self):
-        return "**" + self.__dni_ultimos
+        return "*" * 4 + self.__dni_ultimos
+
+    def _restaurar_identidad(self, datos):
+        """
+        Carga los datos comunes desde un diccionario JSON.
+
+        Lo usan Paciente y Usuario para no duplicar logica.
+        Admite registros antiguos que guardaban el DNI en claro.
+        """
+
+        self._nombre = datos["nombre"]
+        self._telefono = datos["telefono"]
+
+        dni_hash = datos.get("dni_hash")
+        dni_antiguo = datos.get("dni")
+
+        if not dni_hash:
+            if dni_antiguo and str(dni_antiguo).isdigit():
+                dni_hash = proteger_dni(str(dni_antiguo))
+            else:
+                raise ValueError(
+                    "Falta un hash de DNI valido en el registro."
+                )
+
+        ultimos = datos.get("dni_ultimos_cuatro", "")
+
+        if not ultimos and dni_antiguo:
+            ultimos = str(dni_antiguo)
+
+        self.__dni_hash = dni_hash
+        self.__dni_ultimos = str(ultimos).replace("*", "")[-4:]
 
     @abstractmethod
     def tipo(self):
@@ -135,20 +165,9 @@ class Paciente(Persona):
 
         self.__codigo = generar_codigo("PAC")
 
-        self.__dni_hash = proteger_dni(dni)
-        self.__dni_ultimos = dni[-4:]
-
     @property
     def codigo(self):
         return self.__codigo
-
-    @property
-    def dni_hash(self):
-        return self.__dni_hash
-
-    @property
-    def dni_protegido(self):
-        return "**" + self.__dni_ultimos
 
     def tipo(self):
         return "Paciente"
@@ -159,33 +178,8 @@ class Paciente(Persona):
 
         paciente = cls.__new__(cls)
 
-        paciente._nombre = datos["nombre"]
-        paciente._dni = None
-        paciente._telefono = datos["telefono"]
-
-        dni_hash = datos.get("dni_hash")
-        dni_antiguo = datos.get("dni")
-
-        if not dni_hash:
-            if dni_antiguo and str(dni_antiguo).isdigit():
-                dni_hash = proteger_dni(str(dni_antiguo))
-            else:
-                raise ValueError(
-                    "El paciente no tiene un hash de DNI valido."
-                )
-
-        paciente._Paciente__dni_hash = dni_hash
-
-        ultimos = datos.get("dni_ultimos_cuatro", "")
-
-        if not ultimos and dni_antiguo:
-            ultimos = str(dni_antiguo)[-4:]
-
-        paciente._Paciente__dni_ultimos = (
-            str(ultimos).replace("*", "")[-4:]
-        )
-
-        paciente._Paciente__codigo = datos["codigo"]
+        paciente._restaurar_identidad(datos)
+        paciente.__codigo = datos["codigo"]
 
         return paciente
 
@@ -344,10 +338,10 @@ class Usuario(Persona):
         """Convierte los datos del usuario para JSON."""
 
         return {
-            "nombre": self._nombre,
+            "nombre": self.nombre,
             "dni_hash": self.dni_hash,
             "dni_ultimos_cuatro": self.dni_protegido[-4:],
-            "telefono": self._telefono,
+            "telefono": self.telefono,
             "usuario": self.__usuario,
             "salt": self.__salt.hex(),
             "hash": self.__hash.hex(),
@@ -360,36 +354,12 @@ class Usuario(Persona):
 
         usuario = cls.__new__(cls)
 
-        usuario._nombre = datos["nombre"]
-        usuario._telefono = datos["telefono"]
-        usuario._dni = None
+        usuario._restaurar_identidad(datos)
 
-        dni_hash = datos.get("dni_hash")
-        dni_antiguo = datos.get("dni")
-
-        if not dni_hash:
-            if dni_antiguo:
-                dni_hash = proteger_dni(str(dni_antiguo))
-            else:
-                raise ValueError(
-                    "Falta el hash del DNI del usuario."
-                )
-
-        usuario._Persona__dni_hash = dni_hash
-
-        ultimos = datos.get("dni_ultimos_cuatro")
-
-        if not ultimos and dni_antiguo:
-            ultimos = str(dni_antiguo)[-4:]
-
-        usuario._Persona__dni_ultimos = (
-            str(ultimos).replace("*", "")[-4:]
-        )
-
-        usuario._Usuario__usuario = datos["usuario"]
-        usuario._Usuario__salt = bytes.fromhex(datos["salt"])
-        usuario._Usuario__hash = bytes.fromhex(datos["hash"])
-        usuario._Usuario__rol = datos["rol"]
+        usuario.__usuario = datos["usuario"]
+        usuario.__salt = bytes.fromhex(datos["salt"])
+        usuario.__hash = bytes.fromhex(datos["hash"])
+        usuario.__rol = datos["rol"]
 
         return usuario
 
@@ -467,7 +437,12 @@ class Reporte:
 # ==========================================================
 
 class ReporteFactory:
-    """Patron Factory: centraliza la creacion de reportes."""
+    """
+    Patron Factory: centraliza la creacion de reportes.
+
+    No guarda instancias; solo depende de Reporte
+    (relacion de dependencia <<create>>).
+    """
 
     @staticmethod
     def crear_reporte(
@@ -526,8 +501,10 @@ class ReporteFactory:
 
 class CentroSalud:
     """
-    Almacena las colecciones del establecimiento
-    y administra la persistencia de los datos.
+    Contenedor principal del establecimiento (composicion).
+
+    Almacena las colecciones de usuarios, pacientes, citas y
+    atenciones, y administra la persistencia de los datos.
 
     No registra pacientes, citas ni atenciones.
     """
@@ -567,10 +544,10 @@ class CentroSalud:
 
             datos["pacientes"].append({
                 "codigo": p.codigo,
-                "nombre": p._nombre,
+                "nombre": p.nombre,
                 "dni_hash": p.dni_hash,
-                "dni_ultimos_cuatro": p.dni_protegido,
-                "telefono": p._telefono
+                "dni_ultimos_cuatro": p.dni_protegido[-4:],
+                "telefono": p.telefono
             })
 
         # Almacenar citas.
@@ -730,7 +707,12 @@ class CentroSalud:
 # ==========================================================
 
 class GestorSistema:
-    """Mantiene una unica instancia del gestor del sistema."""
+    """
+    Mantiene una unica instancia del gestor del sistema.
+
+    Se asocia con un CentroSalud (atributo centro) y con el
+    Usuario que tiene la sesion activa (usuario_actual, 0..1).
+    """
 
     _instancia = None
 
