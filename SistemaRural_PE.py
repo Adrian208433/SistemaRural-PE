@@ -6,32 +6,39 @@ from abc import ABC, abstractmethod
 from datetime import datetime
 from functools import reduce
 from hashlib import pbkdf2_hmac
-from os import error, urandom
+from os import urandom
 from uuid import uuid4
 import json
 import os
 import hmac
 from pathlib import Path
 
-RUTA_CLAVE = Path("clave_dni.key")
 
 # ==========================================================
-# 1. PARADIGMA ESTRUCTURADO: funciones de validación
+# 1. PARADIGMA ESTRUCTURADO: FUNCIONES DE VALIDACION
 # ==========================================================
+
+RUTA_CLAVE = Path(__file__).resolve().with_name("clave_dni.key")
+
 
 def validar_texto(valor, campo):
-    """Comprueba que un campo contenga texto no vacío."""
+    """Comprueba que un campo contenga texto no vacio."""
     if not valor or not valor.strip():
         raise ValueError(f"El campo {campo} es obligatorio.")
     return valor.strip()
 
 
 def validar_dni(dni):
-    """Valida un DNI ficticio de ocho dígitos."""
+    """Valida un DNI ficticio de ocho digitos."""
     dni = dni.strip()
+
     if not dni.isdigit() or len(dni) != 8:
-        raise ValueError("El DNI debe contener exactamente 8 dígitos.")
+        raise ValueError(
+            "El DNI debe contener exactamente 8 digitos."
+        )
+
     return dni
+
 
 def generar_codigo(prefijo):
     """Genera un identificador interno para cada registro."""
@@ -44,31 +51,44 @@ def resumir_dni(dni):
 
 
 def crear_hash(clave, salt=None):
-    """Genera un hash de contraseña."""
+    """Genera un hash seguro para las contrasenas."""
     salt = salt or urandom(16)
+
     resultado = pbkdf2_hmac(
         "sha256",
         clave.encode("utf-8"),
         salt,
         200_000
     )
+
     return salt, resultado
 
-def _obtener_clave() -> bytes:
-    """Lee la clave secreta; si no existe, la genera una sola vez."""
+
+def obtener_clave():
+    """Lee la clave secreta o genera una si no existe."""
     clave = os.environ.get("SISTEMARURAL_CLAVE")
+
     if clave:
         return clave.encode("utf-8")
+
     if not RUTA_CLAVE.exists():
         RUTA_CLAVE.write_bytes(os.urandom(32))
+
     return RUTA_CLAVE.read_bytes()
 
-def proteger_dni(dni: str) -> str:
-    """Devuelve el DNI protegido con HMAC-SHA256 (no reversible)."""
-    return hmac.new(_obtener_clave(), dni.encode("utf-8"), hashlib.sha256).hexdigest()
+
+def proteger_dni(dni):
+    """Protege el DNI mediante HMAC-SHA256."""
+    return hmac.new(
+        obtener_clave(),
+        dni.encode("utf-8"),
+        hashlib.sha256
+    ).hexdigest()
+
 
 # ==========================================================
-# 2. PARADIGMA ORIENTADO A OBJETOS: clases y encapsulamiento
+# 2. PARADIGMA ORIENTADO A OBJETOS
+# CLASES Y ENCAPSULAMIENTO
 # ==========================================================
 
 class Persona(ABC):
@@ -77,9 +97,14 @@ class Persona(ABC):
     def __init__(self, nombre, dni, telefono):
         self._nombre = validar_texto(nombre, "nombre")
         self._dni = validar_dni(dni)
-        self.__dni_hash = proteger_dni(dni)    # lo único que se guarda del DNI
+
+        self.__dni_hash = proteger_dni(dni)
         self.__dni_ultimos = dni[-4:]
-        self._telefono = validar_texto(telefono, "teléfono")
+
+        self._telefono = validar_texto(
+            telefono,
+            "telefono"
+        )
 
     @property
     def nombre(self):
@@ -97,29 +122,36 @@ class Persona(ABC):
     def tipo(self):
         pass
 
+
+# ==========================================================
+# CLASE PACIENTE
+# ==========================================================
+
 class Paciente(Persona):
     """Representa a un paciente del establecimiento."""
 
-
     def __init__(self, nombre, dni, telefono):
         super().__init__(nombre, dni, telefono)
+
         self.__codigo = generar_codigo("PAC")
-        self._dni = validar_dni(dni)                 # tu validación actual
-        self.__dni_hash = proteger_dni(dni)    # lo único que se guarda 
+
+        self.__dni_hash = proteger_dni(dni)
         self.__dni_ultimos = dni[-4:]
-        
-    @property
-    def dni_hash(self): return self.__dni_hash
-
-    def tipo(self):
-        return "Paciente"
-
-    @property
-    def dni_protegido(self): return "**" + self.__dni_ultimos
 
     @property
     def codigo(self):
         return self.__codigo
+
+    @property
+    def dni_hash(self):
+        return self.__dni_hash
+
+    @property
+    def dni_protegido(self):
+        return "**" + self.__dni_ultimos
+
+    def tipo(self):
+        return "Paciente"
 
     @classmethod
     def desde_diccionario(cls, datos):
@@ -127,12 +159,10 @@ class Paciente(Persona):
 
         paciente = cls.__new__(cls)
 
-        # Recuperar datos básicos
         paciente._nombre = datos["nombre"]
         paciente._dni = None
         paciente._telefono = datos["telefono"]
 
-        # Recuperar o generar el hash del DNI
         dni_hash = datos.get("dni_hash")
         dni_antiguo = datos.get("dni")
 
@@ -141,32 +171,53 @@ class Paciente(Persona):
                 dni_hash = proteger_dni(str(dni_antiguo))
             else:
                 raise ValueError(
-                    "Un paciente no tiene dni_hash ni DNI anterior. "
-                    "Se necesita revisar el archivo JSON."
+                    "El paciente no tiene un hash de DNI valido."
                 )
 
         paciente._Paciente__dni_hash = dni_hash
 
-        # Recuperar los últimos cuatro dígitos
         ultimos = datos.get("dni_ultimos_cuatro", "")
 
         if not ultimos and dni_antiguo:
             ultimos = str(dni_antiguo)[-4:]
 
-        ultimos = str(ultimos).replace("*", "")[-4:]
+        paciente._Paciente__dni_ultimos = (
+            str(ultimos).replace("*", "")[-4:]
+        )
 
-        paciente._Paciente__dni_ultimos = ultimos
         paciente._Paciente__codigo = datos["codigo"]
 
         return paciente
 
-class Usuario(Persona):
-    """Representa al personal autorizado para ingresar al sistema."""
 
-    def __init__(self, nombre, dni, telefono, usuario, clave,
-                 rol="Personal de salud"):
+# ==========================================================
+# CLASE USUARIO
+# ==========================================================
+
+class Usuario(Persona):
+    """
+    Representa al personal autorizado.
+
+    Se encarga de autenticar y registrar pacientes,
+    citas y atenciones.
+    """
+
+    def __init__(
+        self,
+        nombre,
+        dni,
+        telefono,
+        usuario,
+        clave,
+        rol="Personal de salud"
+    ):
         super().__init__(nombre, dni, telefono)
-        self.__usuario = validar_texto(usuario, "usuario")
+
+        self.__usuario = validar_texto(
+            usuario,
+            "usuario"
+        )
+
         self.__salt, self.__hash = crear_hash(clave)
         self.__rol = rol
 
@@ -179,14 +230,118 @@ class Usuario(Persona):
         return self.__rol
 
     def autenticar(self, clave):
-        _, hash_ingresado = crear_hash(clave, self.__salt)
-        return hash_ingresado == self.__hash
+        """Verifica las credenciales del usuario."""
+
+        _, hash_ingresado = crear_hash(
+            clave,
+            self.__salt
+        )
+
+        return hmac.compare_digest(
+            hash_ingresado,
+            self.__hash
+        )
 
     def tipo(self):
         return "Usuario"
 
+    # ------------------------------------------------------
+    # FUNCION: REGISTRAR PACIENTE
+    # ------------------------------------------------------
+
+    def registrar_paciente(self, centro, paciente):
+        """
+        Usuario registra al paciente.
+        CentroSalud solamente almacena el objeto.
+        """
+
+        repetido = any(
+            hmac.compare_digest(
+                p.dni_hash,
+                paciente.dni_hash
+            )
+            for p in centro.pacientes
+        )
+
+        if repetido:
+            raise ValueError(
+                "Ya existe un paciente con ese DNI."
+            )
+
+        centro.pacientes.append(paciente)
+
+        try:
+            centro.guardar_datos()
+        except Exception:
+            centro.pacientes.remove(paciente)
+            raise
+
+        return paciente
+
+    # ------------------------------------------------------
+    # FUNCION: REGISTRAR CITA
+    # ------------------------------------------------------
+
+    def registrar_cita(self, centro, cita):
+        """
+        Usuario registra una cita asociada a un paciente.
+        """
+
+        paciente_existe = any(
+            p.codigo == cita.paciente.codigo
+            for p in centro.pacientes
+        )
+
+        if not paciente_existe:
+            raise ValueError(
+                "El paciente no existe en el establecimiento."
+            )
+
+        centro.citas.append(cita)
+
+        try:
+            centro.guardar_datos()
+        except Exception:
+            centro.citas.remove(cita)
+            raise
+
+        return cita
+
+    # ------------------------------------------------------
+    # FUNCION: REGISTRAR ATENCION
+    # ------------------------------------------------------
+
+    def registrar_atencion(self, centro, atencion):
+        """
+        Usuario registra una atencion para un paciente.
+        """
+
+        paciente_existe = any(
+            p.codigo == atencion.paciente.codigo
+            for p in centro.pacientes
+        )
+
+        if not paciente_existe:
+            raise ValueError(
+                "El paciente no existe en el establecimiento."
+            )
+
+        centro.atenciones.append(atencion)
+
+        try:
+            centro.guardar_datos()
+        except Exception:
+            centro.atenciones.remove(atencion)
+            raise
+
+        return atencion
+
+    # ------------------------------------------------------
+    # SERIALIZACION DE USUARIO
+    # ------------------------------------------------------
+
     def a_diccionario(self):
-        """Convierte el usuario en datos protegidos para JSON."""
+        """Convierte los datos del usuario para JSON."""
 
         return {
             "nombre": self._nombre,
@@ -209,7 +364,6 @@ class Usuario(Persona):
         usuario._telefono = datos["telefono"]
         usuario._dni = None
 
-        # Compatibilidad con JSON antiguo y nuevo
         dni_hash = datos.get("dni_hash")
         dni_antiguo = datos.get("dni")
 
@@ -217,7 +371,9 @@ class Usuario(Persona):
             if dni_antiguo:
                 dni_hash = proteger_dni(str(dni_antiguo))
             else:
-                raise ValueError("Falta el hash del DNI del usuario.")
+                raise ValueError(
+                    "Falta el hash del DNI del usuario."
+                )
 
         usuario._Persona__dni_hash = dni_hash
 
@@ -236,33 +392,67 @@ class Usuario(Persona):
         usuario._Usuario__rol = datos["rol"]
 
         return usuario
+
+
+# ==========================================================
+# CLASE CITA
+# ==========================================================
+
 class Cita:
-    """Almacena una cita médica asociada a un paciente."""
+    """Almacena una cita medica asociada a un paciente."""
 
     def __init__(self, paciente, fecha, motivo):
         self.codigo = generar_codigo("CIT")
         self.paciente = paciente
-        self.fecha = validar_texto(fecha, "fecha")
-        self.motivo = validar_texto(motivo, "motivo")
+
+        self.fecha = validar_texto(
+            fecha,
+            "fecha"
+        )
+
+        self.motivo = validar_texto(
+            motivo,
+            "motivo"
+        )
+
         self.estado = "Programada"
 
     def cancelar(self):
         self.estado = "Cancelada"
 
 
+# ==========================================================
+# CLASE ATENCION
+# ==========================================================
+
 class Atencion:
-    """Registra la atención brindada a un paciente."""
+    """Representa una atencion brindada a un paciente."""
 
     def __init__(self, paciente, diagnostico, tratamiento):
         self.codigo = generar_codigo("ATE")
         self.paciente = paciente
-        self.diagnostico = validar_texto(diagnostico, "diagnóstico")
-        self.tratamiento = validar_texto(tratamiento, "tratamiento")
-        self.fecha = datetime.now().strftime("%d/%m/%Y %H:%M")
 
+        self.diagnostico = validar_texto(
+            diagnostico,
+            "diagnostico"
+        )
+
+        self.tratamiento = validar_texto(
+            tratamiento,
+            "tratamiento"
+        )
+
+        self.fecha = datetime.now().strftime(
+            "%d/%m/%Y %H:%M"
+        )
+
+
+# ==========================================================
+# CLASE REPORTE
+# ==========================================================
 
 class Reporte:
-    """Objeto que representa un reporte estadístico."""
+    """Objeto que representa un reporte estadistico."""
 
     def __init__(self, titulo, contenido):
         self.titulo = titulo
@@ -272,26 +462,51 @@ class Reporte:
         return f"{self.titulo}\n\n{self.contenido}"
 
 
+# ==========================================================
+# CLASE REPORTE FACTORY
+# ==========================================================
+
 class ReporteFactory:
-    """Patrón Factory: centraliza la creación de reportes."""
+    """Patron Factory: centraliza la creacion de reportes."""
 
     @staticmethod
-    def crear_reporte(tipo, pacientes, citas, atenciones):
+    def crear_reporte(
+        tipo,
+        pacientes,
+        citas,
+        atenciones
+    ):
 
         if tipo == "general":
+
             contenido = (
                 f"Total de pacientes: {len(pacientes)}\n"
                 f"Total de citas: {len(citas)}\n"
                 f"Total de atenciones: {len(atenciones)}"
             )
-            return Reporte("Reporte general", contenido)
+
+            return Reporte(
+                "Reporte general",
+                contenido
+            )
 
         if tipo == "citas":
+
             programadas = list(
-                filter(lambda c: c.estado == "Programada", citas)
+                filter(
+                    lambda c: c.estado == "Programada",
+                    citas
+                )
             )
-            contenido = f"Citas programadas: {len(programadas)}"
-            return Reporte("Reporte de citas", contenido)
+
+            contenido = (
+                f"Citas programadas: {len(programadas)}"
+            )
+
+            return Reporte(
+                "Reporte de citas",
+                contenido
+            )
 
         total = reduce(
             lambda acumulado, _item: acumulado + 1,
@@ -305,49 +520,40 @@ class ReporteFactory:
         )
 
 
+# ==========================================================
+# CLASE CENTRO SALUD
+# ==========================================================
+
 class CentroSalud:
-    """Administra las colecciones y el almacenamiento del sistema."""
+    """
+    Almacena las colecciones del establecimiento
+    y administra la persistencia de los datos.
+
+    No registra pacientes, citas ni atenciones.
+    """
 
     def __init__(self, nombre):
+
         self.nombre = nombre
+
+        # Colecciones de almacenamiento.
         self.pacientes = []
         self.citas = []
         self.atenciones = []
         self.usuarios = []
 
-        # Archivo de almacenamiento permanente.
+        # Ruta del archivo JSON.
         self.archivo_datos = os.path.join(
             os.path.dirname(os.path.abspath(__file__)),
             "sistemarural_datos.json"
         )
 
-    def registrar_paciente(self, paciente):
-        repetidos = list(filter(lambda p: p.dni_hash == paciente.dni_hash, self.pacientes))
-        if repetidos:
-            raise ValueError("Ya existe un paciente con ese DNI.")
-        self.pacientes.append(paciente)
-
-    def buscar_paciente(self, codigo):
-        return next(
-            (p for p in self.pacientes if p.codigo == codigo),
-            None
-        )
-
-    def registrar_cita(self, cita):
-        self.citas.append(cita)
-
-    def registrar_atencion(self, atencion):
-        self.atenciones.append(atencion)
-
-    def agregar_usuario(self, usuario):
-        self.usuarios.append(usuario)
-
     # ------------------------------------------------------
-    # FUNCION: guardar datos permanentemente
+    # FUNCION: GUARDAR DATOS
     # ------------------------------------------------------
 
     def guardar_datos(self):
-        """Guarda pacientes, citas, atenciones y usuarios en JSON."""
+        """Guarda las colecciones en el archivo JSON."""
 
         datos = {
             "pacientes": [],
@@ -356,8 +562,9 @@ class CentroSalud:
             "usuarios": []
         }
 
-        # Guardar pacientes.
+        # Almacenar pacientes.
         for p in self.pacientes:
+
             datos["pacientes"].append({
                 "codigo": p.codigo,
                 "nombre": p._nombre,
@@ -366,8 +573,9 @@ class CentroSalud:
                 "telefono": p._telefono
             })
 
-        # Guardar citas.
+        # Almacenar citas.
         for c in self.citas:
+
             datos["citas"].append({
                 "codigo": c.codigo,
                 "paciente": c.paciente.codigo,
@@ -376,8 +584,9 @@ class CentroSalud:
                 "estado": c.estado
             })
 
-        # Guardar atenciones.
+        # Almacenar atenciones.
         for a in self.atenciones:
+
             datos["atenciones"].append({
                 "codigo": a.codigo,
                 "paciente": a.paciente.codigo,
@@ -386,17 +595,24 @@ class CentroSalud:
                 "fecha": a.fecha
             })
 
-        # Guardar usuarios y sus hashes de contraseña.
+        # Almacenar usuarios.
         for u in self.usuarios:
-            datos["usuarios"].append(u.a_diccionario())
 
-        # Guardado temporal para evitar dejar un JSON incompleto.
+            datos["usuarios"].append(
+                u.a_diccionario()
+            )
+
+        # Guardado temporal para evitar JSON incompleto.
         archivo_temporal = self.archivo_datos + ".tmp"
 
         try:
+
             with open(
-                archivo_temporal, "w", encoding="utf-8"
+                archivo_temporal,
+                "w",
+                encoding="utf-8"
             ) as archivo:
+
                 json.dump(
                     datos,
                     archivo,
@@ -404,24 +620,34 @@ class CentroSalud:
                     ensure_ascii=False
                 )
 
-            os.replace(archivo_temporal, self.archivo_datos)
+            os.replace(
+                archivo_temporal,
+                self.archivo_datos
+            )
 
-        except OSError as error:
+        except OSError:
+
             if os.path.exists(archivo_temporal):
                 os.remove(archivo_temporal)
-            raise error
+
+            raise
 
     # ------------------------------------------------------
-    # FUNCION: recuperar datos del archivo JSON
+    # FUNCION: CARGAR DATOS
     # ------------------------------------------------------
 
     def cargar_datos(self):
-        """Recupera todos los registros guardados anteriormente."""
+        """Recupera los registros almacenados en JSON."""
 
         if not os.path.exists(self.archivo_datos):
             return
 
-        with open(self.archivo_datos, "r", encoding="utf-8") as archivo:
+        with open(
+            self.archivo_datos,
+            "r",
+            encoding="utf-8"
+        ) as archivo:
+
             datos = json.load(archivo)
 
         # Recuperar pacientes.
@@ -429,6 +655,7 @@ class CentroSalud:
         pacientes_por_codigo = {}
 
         for p in datos.get("pacientes", []):
+
             paciente = Paciente.desde_diccionario(p)
 
             pacientes.append(paciente)
@@ -439,9 +666,13 @@ class CentroSalud:
         citas = []
 
         for c in datos.get("citas", []):
-            paciente = pacientes_por_codigo.get(c["paciente"])
+
+            paciente = pacientes_por_codigo.get(
+                c["paciente"]
+            )
 
             if paciente:
+
                 cita = Cita(
                     paciente,
                     c["fecha"],
@@ -450,15 +681,20 @@ class CentroSalud:
 
                 cita.codigo = c["codigo"]
                 cita.estado = c["estado"]
+
                 citas.append(cita)
 
         # Recuperar atenciones.
         atenciones = []
 
         for a in datos.get("atenciones", []):
-            paciente = pacientes_por_codigo.get(a["paciente"])
+
+            paciente = pacientes_por_codigo.get(
+                a["paciente"]
+            )
 
             if paciente:
+
                 atencion = Atencion(
                     paciente,
                     a["diagnostico"],
@@ -467,16 +703,19 @@ class CentroSalud:
 
                 atencion.codigo = a["codigo"]
                 atencion.fecha = a["fecha"]
+
                 atenciones.append(atencion)
 
         # Recuperar usuarios.
         usuarios = []
 
         for u in datos.get("usuarios", []):
+
             usuario = Usuario.desde_diccionario(u)
+
             usuarios.append(usuario)
 
-        # Actualizar las colecciones del sistema.
+        # Actualizar las colecciones.
         self.pacientes = pacientes
         self.citas = citas
         self.atenciones = atenciones
@@ -485,26 +724,39 @@ class CentroSalud:
         print("Datos recuperados correctamente.")
 
 
+# ==========================================================
+# CLASE GESTOR SISTEMA
+# PATRON SINGLETON
+# ==========================================================
+
 class GestorSistema:
-    """Patrón Singleton: mantiene una única instancia del gestor."""
+    """Mantiene una unica instancia del gestor del sistema."""
 
     _instancia = None
 
     def __new__(cls):
+
         if cls._instancia is None:
+
             cls._instancia = super().__new__(cls)
-            cls._instancia.centro = CentroSalud("SistemaRural-PE")
+
+            cls._instancia.centro = CentroSalud(
+                "SistemaRural-PE"
+            )
+
             cls._instancia.usuario_actual = None
             cls._instancia._inicializado = False
 
         return cls._instancia
 
     def inicializar_demo(self):
+        """Crea la cuenta demostrativa si no existe."""
+
         if self._inicializado:
             return
 
-        # Crear administrador solo si no existen usuarios.
         if not self.centro.usuarios:
+
             demo = Usuario(
                 "Administrador",
                 "00000000",
@@ -514,27 +766,41 @@ class GestorSistema:
                 "Administrador"
             )
 
-            self.centro.agregar_usuario(demo)
+            # Se incorpora el usuario inicial a la coleccion.
+            self.centro.usuarios.append(demo)
 
         self._inicializado = True
 
 
 # ==========================================================
-# 3. PARADIGMA FUNCIONAL: map, filter y reduce
+# 3. PARADIGMA FUNCIONAL: MAP, FILTER Y REDUCE
 # ==========================================================
 
 def obtener_nombres_pacientes(pacientes):
-    """map transforma la colección de pacientes en nombres."""
-    return list(map(lambda paciente: paciente.nombre, pacientes))
+    """map transforma pacientes en una lista de nombres."""
+
+    return list(
+        map(
+            lambda paciente: paciente.nombre,
+            pacientes
+        )
+    )
 
 
 def obtener_citas_programadas(citas):
-    """filter selecciona únicamente las citas programadas."""
-    return list(filter(lambda cita: cita.estado == "Programada", citas))
+    """filter selecciona las citas programadas."""
+
+    return list(
+        filter(
+            lambda cita: cita.estado == "Programada",
+            citas
+        )
+    )
 
 
 def contar_atenciones(atenciones):
-    """reduce calcula el total de atenciones registradas."""
+    """reduce calcula el total de atenciones."""
+
     return reduce(
         lambda total, _atencion: total + 1,
         atenciones,
@@ -543,14 +809,19 @@ def contar_atenciones(atenciones):
 
 
 # ==========================================================
-# 4. PARADIGMA ORIENTADO A EVENTOS: interfaz Tkinter
+# 4. PARADIGMA ORIENTADO A EVENTOS: TKINTER
 # ==========================================================
 
 class AplicacionSistema:
 
     def __init__(self, root):
+
         self.root = root
-        self.root.title("SistemaRural-PE | Gestión de salud")
+
+        self.root.title(
+            "SistemaRural-PE | Gestion de salud"
+        )
+
         self.root.geometry("900x620")
         self.root.minsize(760, 520)
 
@@ -558,29 +829,55 @@ class AplicacionSistema:
 
         # Recuperar los registros anteriores.
         try:
+
             self.gestor.centro.cargar_datos()
-        except (OSError, json.JSONDecodeError, KeyError,
-                ValueError, TypeError) as error:
+
+        except (
+            OSError,
+            json.JSONDecodeError,
+            KeyError,
+            ValueError,
+            TypeError
+        ) as error:
+
             messagebox.showerror(
                 "Error de almacenamiento",
                 f"No se pudieron recuperar los datos:\n{error}"
             )
+
             self.root.destroy()
             return
 
+        # Inicializar usuario demostrativo.
         self.gestor.inicializar_demo()
+
+        # Guardar el estado inicial.
         self.gestor.centro.guardar_datos()
 
         self.mostrar_login()
 
+    # ------------------------------------------------------
+    # LIMPIAR INTERFAZ
+    # ------------------------------------------------------
+
     def limpiar(self):
+
         for widget in self.root.winfo_children():
             widget.destroy()
 
+    # ------------------------------------------------------
+    # INICIO DE SESION
+    # ------------------------------------------------------
+
     def mostrar_login(self):
+
         self.limpiar()
 
-        marco = ttk.Frame(self.root, padding=35)
+        marco = ttk.Frame(
+            self.root,
+            padding=35
+        )
+
         marco.pack(expand=True)
 
         ttk.Label(
@@ -591,24 +888,36 @@ class AplicacionSistema:
 
         ttk.Label(
             marco,
-            text="Gestión de establecimientos de salud"
+            text="Gestion de establecimientos de salud"
         ).pack(pady=5)
 
-        ttk.Label(marco, text="Usuario").pack(
-            anchor="w", pady=(18, 3)
+        ttk.Label(
+            marco,
+            text="Usuario"
+        ).pack(anchor="w", pady=(18, 3))
+
+        entrada_usuario = ttk.Entry(
+            marco,
+            width=32
         )
 
-        entrada_usuario = ttk.Entry(marco, width=32)
         entrada_usuario.pack()
 
-        ttk.Label(marco, text="Contraseña").pack(
-            anchor="w", pady=(12, 3)
+        ttk.Label(
+            marco,
+            text="Contrasena"
+        ).pack(anchor="w", pady=(12, 3))
+
+        entrada_clave = ttk.Entry(
+            marco,
+            width=32,
+            show="*"
         )
 
-        entrada_clave = ttk.Entry(marco, width=32, show="*")
         entrada_clave.pack()
 
         def iniciar_sesion():
+
             usuario = next(
                 (
                     u for u in self.gestor.centro.usuarios
@@ -617,19 +926,24 @@ class AplicacionSistema:
                 None
             )
 
-            if usuario and usuario.autenticar(entrada_clave.get()):
+            if usuario and usuario.autenticar(
+                entrada_clave.get()
+            ):
+
                 self.gestor.usuario_actual = usuario
+
                 self.mostrar_panel()
 
             else:
+
                 messagebox.showerror(
                     "Acceso denegado",
-                    "Usuario o contraseña incorrectos."
+                    "Usuario o contrasena incorrectos."
                 )
 
         ttk.Button(
             marco,
-            text="Iniciar sesión",
+            text="Iniciar sesion",
             command=iniciar_sesion
         ).pack(pady=20, fill="x")
 
@@ -639,11 +953,19 @@ class AplicacionSistema:
             foreground="gray"
         ).pack()
 
-    def mostrar_panel(self):
-        self.limpiar()
-        centro = self.gestor.centro
+    # ------------------------------------------------------
+    # PANEL PRINCIPAL
+    # ------------------------------------------------------
 
-        encabezado = ttk.Frame(self.root, padding=18)
+    def mostrar_panel(self):
+
+        self.limpiar()
+
+        encabezado = ttk.Frame(
+            self.root,
+            padding=18
+        )
+
         encabezado.pack(fill="x")
 
         ttk.Label(
@@ -656,7 +978,7 @@ class AplicacionSistema:
 
         ttk.Label(
             encabezado,
-            text=f"Sesión: {usuario.usuario} ({usuario.rol})"
+            text=f"Sesion: {usuario.usuario} ({usuario.rol})"
         ).pack(side="right")
 
         ttk.Label(
@@ -665,19 +987,24 @@ class AplicacionSistema:
             font=("Arial", 14, "bold")
         ).pack(anchor="w", padx=22, pady=8)
 
-        panel = ttk.Frame(self.root, padding=15)
+        panel = ttk.Frame(
+            self.root,
+            padding=15
+        )
+
         panel.pack(fill="both", expand=True)
 
         modulos = [
-            ("Pacientes", "Registro y búsqueda", self.modulo_pacientes),
-            ("Citas médicas", "Programación y control", self.modulo_citas),
+            ("Pacientes", "Registro y busqueda", self.modulo_pacientes),
+            ("Citas medicas", "Programacion y control", self.modulo_citas),
             ("Atenciones", "Registro de consultas", self.modulo_atenciones),
-            ("Reportes", "Estadísticas", self.modulo_reportes),
+            ("Reportes", "Estadisticas", self.modulo_reportes),
             ("Usuarios", "Acceso al sistema", self.modulo_usuarios),
-            ("Cerrar sesión", "Salir de la cuenta", self.cerrar_sesion),
+            ("Cerrar sesion", "Salir de la cuenta", self.cerrar_sesion),
         ]
 
         for indice, (titulo, descripcion, accion) in enumerate(modulos):
+
             fila, columna = divmod(indice, 2)
 
             tarjeta = ttk.LabelFrame(
@@ -701,7 +1028,7 @@ class AplicacionSistema:
 
             ttk.Button(
                 tarjeta,
-                text="Abrir módulo",
+                text="Abrir modulo",
                 command=accion
             ).pack(anchor="w", pady=5)
 
@@ -713,22 +1040,30 @@ class AplicacionSistema:
 
         ttk.Label(
             self.root,
-            text="Prototipo académico. Utiliza datos ficticios.",
+            text="Prototipo academico. Utiliza datos ficticios.",
             foreground="gray"
         ).pack(pady=8)
 
+    # ------------------------------------------------------
+    # CREAR VENTANA DE MODULO
+    # ------------------------------------------------------
+
     def ventana_modulo(self, titulo):
+
         ventana = tk.Toplevel(self.root)
+
         ventana.title(titulo)
         ventana.geometry("720x480")
         ventana.transient(self.root)
+
         return ventana
 
-    # ------------------------------------------------------
+    # ======================================================
     # MODULO DE PACIENTES
-    # ------------------------------------------------------
+    # ======================================================
 
     def modulo_pacientes(self):
+
         ventana = self.ventana_modulo("Pacientes")
 
         ttk.Label(
@@ -737,16 +1072,32 @@ class AplicacionSistema:
             font=("Arial", 16, "bold")
         ).pack(pady=10)
 
-        formulario = ttk.Frame(ventana, padding=10)
+        formulario = ttk.Frame(
+            ventana,
+            padding=10
+        )
+
         formulario.pack(fill="x")
 
         campos = {}
 
-        for etiqueta in ("Nombre", "DNI (8 dígitos)", "Teléfono"):
-            ttk.Label(formulario, text=etiqueta).pack(anchor="w")
+        for etiqueta in (
+            "Nombre",
+            "DNI (8 digitos)",
+            "Telefono"
+        ):
+
+            ttk.Label(
+                formulario,
+                text=etiqueta
+            ).pack(anchor="w")
 
             entrada = ttk.Entry(formulario)
-            entrada.pack(fill="x", pady=3)
+
+            entrada.pack(
+                fill="x",
+                pady=3
+            )
 
             campos[etiqueta] = entrada
 
@@ -758,36 +1109,56 @@ class AplicacionSistema:
         )
 
         for columna, titulo in (
-            ("codigo", "Código"),
+            ("codigo", "Codigo"),
             ("nombre", "Nombre"),
             ("dni", "DNI protegido")
         ):
-            tabla.heading(columna, text=titulo)
 
-        tabla.pack(fill="both", expand=True, padx=12, pady=8)
+            tabla.heading(
+                columna,
+                text=titulo
+            )
+
+        tabla.pack(
+            fill="both",
+            expand=True,
+            padx=12,
+            pady=8
+        )
 
         def actualizar_tabla():
-            tabla.delete(*tabla.get_children())
+
+            tabla.delete(
+                *tabla.get_children()
+            )
 
             for p in self.gestor.centro.pacientes:
+
                 tabla.insert(
                     "",
                     "end",
-                    values=(p.codigo, p.nombre, p.dni_protegido)
+                    values=(
+                        p.codigo,
+                        p.nombre,
+                        p.dni_protegido
+                    )
                 )
 
         def guardar():
+
             try:
+
                 paciente = Paciente(
                     campos["Nombre"].get(),
-                    campos["DNI (8 dígitos)"].get(),
-                    campos["Teléfono"].get()
+                    campos["DNI (8 digitos)"].get(),
+                    campos["Telefono"].get()
                 )
 
-                self.gestor.centro.registrar_paciente(paciente)
-
-                # Guardar permanentemente.
-                self.gestor.centro.guardar_datos()
+                # Usuario realiza el registro.
+                self.gestor.usuario_actual.registrar_paciente(
+                    self.gestor.centro,
+                    paciente
+                )
 
                 actualizar_tabla()
 
@@ -800,9 +1171,14 @@ class AplicacionSistema:
                 )
 
             except ValueError as error:
-                messagebox.showerror("Validación", str(error))
+
+                messagebox.showerror(
+                    "Validacion",
+                    str(error)
+                )
 
             except OSError as error:
+
                 messagebox.showerror(
                     "Error de almacenamiento",
                     f"No se pudo guardar el paciente:\n{error}"
@@ -816,33 +1192,41 @@ class AplicacionSistema:
 
         actualizar_tabla()
 
-    # ------------------------------------------------------
+    # ======================================================
     # MODULO DE CITAS
-    # ------------------------------------------------------
+    # ======================================================
 
     def modulo_citas(self):
-        ventana = self.ventana_modulo("Citas médicas")
+
+        ventana = self.ventana_modulo(
+            "Citas medicas"
+        )
 
         ttk.Label(
             ventana,
-            text="Programación de citas",
+            text="Programacion de citas",
             font=("Arial", 16, "bold")
         ).pack(pady=12)
 
         pacientes = self.gestor.centro.pacientes
 
         if not pacientes:
+
             ttk.Label(
                 ventana,
                 text="Primero debe registrar un paciente."
             ).pack(pady=20)
+
             return
 
         nombres = [
-            f"{p.codigo} | {p.nombre}" for p in pacientes
+            f"{p.codigo} | {p.nombre}"
+            for p in pacientes
         ]
 
-        seleccion = tk.StringVar(value=nombres[0])
+        seleccion = tk.StringVar(
+            value=nombres[0]
+        )
 
         ttk.Label(
             ventana,
@@ -854,7 +1238,11 @@ class AplicacionSistema:
             textvariable=seleccion,
             values=nombres,
             state="readonly"
-        ).pack(fill="x", padx=20, pady=5)
+        ).pack(
+            fill="x",
+            padx=20,
+            pady=5
+        )
 
         ttk.Label(
             ventana,
@@ -862,7 +1250,12 @@ class AplicacionSistema:
         ).pack(anchor="w", padx=20)
 
         fecha = ttk.Entry(ventana)
-        fecha.pack(fill="x", padx=20, pady=5)
+
+        fecha.pack(
+            fill="x",
+            padx=20,
+            pady=5
+        )
 
         ttk.Label(
             ventana,
@@ -870,7 +1263,12 @@ class AplicacionSistema:
         ).pack(anchor="w", padx=20)
 
         motivo = ttk.Entry(ventana)
-        motivo.pack(fill="x", padx=20, pady=5)
+
+        motivo.pack(
+            fill="x",
+            padx=20,
+            pady=5
+        )
 
         tabla = ttk.Treeview(
             ventana,
@@ -883,22 +1281,41 @@ class AplicacionSistema:
             ("fecha", "Fecha"),
             ("estado", "Estado")
         ):
-            tabla.heading(col, text=texto)
 
-        tabla.pack(fill="both", expand=True, padx=15, pady=10)
+            tabla.heading(
+                col,
+                text=texto
+            )
+
+        tabla.pack(
+            fill="both",
+            expand=True,
+            padx=15,
+            pady=10
+        )
 
         def actualizar():
-            tabla.delete(*tabla.get_children())
+
+            tabla.delete(
+                *tabla.get_children()
+            )
 
             for c in self.gestor.centro.citas:
+
                 tabla.insert(
                     "",
                     "end",
-                    values=(c.paciente.nombre, c.fecha, c.estado)
+                    values=(
+                        c.paciente.nombre,
+                        c.fecha,
+                        c.estado
+                    )
                 )
 
         def guardar():
+
             try:
+
                 elegido = next(
                     p for p in pacientes
                     if seleccion.get().startswith(p.codigo)
@@ -910,10 +1327,11 @@ class AplicacionSistema:
                     motivo.get()
                 )
 
-                self.gestor.centro.registrar_cita(cita)
-
-                # Guardar permanentemente.
-                self.gestor.centro.guardar_datos()
+                # Usuario realiza el registro.
+                self.gestor.usuario_actual.registrar_cita(
+                    self.gestor.centro,
+                    cita
+                )
 
                 actualizar()
 
@@ -926,12 +1344,14 @@ class AplicacionSistema:
                 motivo.delete(0, "end")
 
             except (ValueError, StopIteration) as error:
+
                 messagebox.showerror(
-                    "Validación",
+                    "Validacion",
                     str(error) or "Seleccione un paciente."
                 )
 
             except OSError as error:
+
                 messagebox.showerror(
                     "Error de almacenamiento",
                     f"No se pudo guardar la cita:\n{error}"
@@ -945,12 +1365,15 @@ class AplicacionSistema:
 
         actualizar()
 
-    # ------------------------------------------------------
+    # ======================================================
     # MODULO DE ATENCIONES
-    # ------------------------------------------------------
+    # ======================================================
 
     def modulo_atenciones(self):
-        ventana = self.ventana_modulo("Atenciones")
+
+        ventana = self.ventana_modulo(
+            "Atenciones"
+        )
 
         ttk.Label(
             ventana,
@@ -961,17 +1384,22 @@ class AplicacionSistema:
         pacientes = self.gestor.centro.pacientes
 
         if not pacientes:
+
             ttk.Label(
                 ventana,
                 text="Primero debe registrar un paciente."
             ).pack(pady=20)
+
             return
 
         opciones = [
-            f"{p.codigo} | {p.nombre}" for p in pacientes
+            f"{p.codigo} | {p.nombre}"
+            for p in pacientes
         ]
 
-        seleccionado = tk.StringVar(value=opciones[0])
+        seleccionado = tk.StringVar(
+            value=opciones[0]
+        )
 
         ttk.Label(
             ventana,
@@ -983,15 +1411,24 @@ class AplicacionSistema:
             textvariable=seleccionado,
             values=opciones,
             state="readonly"
-        ).pack(fill="x", padx=20, pady=5)
+        ).pack(
+            fill="x",
+            padx=20,
+            pady=5
+        )
 
         ttk.Label(
             ventana,
-            text="Diagnóstico"
+            text="Diagnostico"
         ).pack(anchor="w", padx=20)
 
         diagnostico = ttk.Entry(ventana)
-        diagnostico.pack(fill="x", padx=20, pady=5)
+
+        diagnostico.pack(
+            fill="x",
+            padx=20,
+            pady=5
+        )
 
         ttk.Label(
             ventana,
@@ -999,10 +1436,17 @@ class AplicacionSistema:
         ).pack(anchor="w", padx=20)
 
         tratamiento = ttk.Entry(ventana)
-        tratamiento.pack(fill="x", padx=20, pady=5)
+
+        tratamiento.pack(
+            fill="x",
+            padx=20,
+            pady=5
+        )
 
         def guardar():
+
             try:
+
                 paciente = next(
                     p for p in pacientes
                     if seleccionado.get().startswith(p.codigo)
@@ -1014,53 +1458,62 @@ class AplicacionSistema:
                     tratamiento.get()
                 )
 
-                self.gestor.centro.registrar_atencion(atencion)
-
-                # Guardar permanentemente.
-                self.gestor.centro.guardar_datos()
+                # Usuario realiza el registro.
+                self.gestor.usuario_actual.registrar_atencion(
+                    self.gestor.centro,
+                    atencion
+                )
 
                 messagebox.showinfo(
                     "Correcto",
-                    "Atención registrada y guardada correctamente."
+                    "Atencion registrada y guardada correctamente."
                 )
 
                 diagnostico.delete(0, "end")
                 tratamiento.delete(0, "end")
 
             except (ValueError, StopIteration) as error:
+
                 messagebox.showerror(
-                    "Validación",
+                    "Validacion",
                     str(error) or "Seleccione un paciente."
                 )
 
             except OSError as error:
+
                 messagebox.showerror(
                     "Error de almacenamiento",
-                    f"No se pudo guardar la atención:\n{error}"
+                    f"No se pudo guardar la atencion:\n{error}"
                 )
 
         ttk.Button(
             ventana,
-            text="Guardar atención",
+            text="Guardar atencion",
             command=guardar
         ).pack(pady=15)
 
-    # ------------------------------------------------------
+    # ======================================================
     # MODULO DE REPORTES
-    # ------------------------------------------------------
+    # ======================================================
 
     def modulo_reportes(self):
-        ventana = self.ventana_modulo("Reportes")
+
+        ventana = self.ventana_modulo(
+            "Reportes"
+        )
+
         centro = self.gestor.centro
 
         ttk.Label(
             ventana,
-            text="Reportes estadísticos",
+            text="Reportes estadisticos",
             font=("Arial", 16, "bold")
         ).pack(pady=12)
 
-        # map, filter y reduce se aplican a las colecciones.
-        nombres = obtener_nombres_pacientes(centro.pacientes)
+        # Aplicacion de map, filter y reduce.
+        nombres = obtener_nombres_pacientes(
+            centro.pacientes
+        )
 
         citas_programadas = obtener_citas_programadas(
             centro.citas
@@ -1075,15 +1528,23 @@ class AplicacionSistema:
             f"Pacientes registrados: {len(nombres)}\n"
             f"Citas programadas: {len(citas_programadas)}\n"
             f"Atenciones registradas: {total_atenciones}\n\n"
-            "Pacientes:\n" +
-            ("\n".join(nombres) if nombres else "Sin registros")
+            "Pacientes:\n"
+            + (
+                "\n".join(nombres)
+                if nombres
+                else "Sin registros"
+            )
         )
 
         ttk.Label(
             ventana,
             text=texto,
             justify="left"
-        ).pack(anchor="w", padx=25, pady=15)
+        ).pack(
+            anchor="w",
+            padx=25,
+            pady=15
+        )
 
         reporte = ReporteFactory.crear_reporte(
             "general",
@@ -1101,12 +1562,15 @@ class AplicacionSistema:
             )
         ).pack(pady=10)
 
-    # ------------------------------------------------------
+    # ======================================================
     # MODULO DE USUARIOS
-    # ------------------------------------------------------
+    # ======================================================
 
     def modulo_usuarios(self):
-        ventana = self.ventana_modulo("Usuarios")
+
+        ventana = self.ventana_modulo(
+            "Usuarios"
+        )
 
         ttk.Label(
             ventana,
@@ -1120,38 +1584,65 @@ class AplicacionSistema:
             show="headings"
         )
 
-        tabla.heading("usuario", text="Usuario")
-        tabla.heading("rol", text="Rol")
+        tabla.heading(
+            "usuario",
+            text="Usuario"
+        )
 
-        tabla.pack(fill="both", expand=True, padx=20, pady=15)
+        tabla.heading(
+            "rol",
+            text="Rol"
+        )
+
+        tabla.pack(
+            fill="both",
+            expand=True,
+            padx=20,
+            pady=15
+        )
 
         for usuario in self.gestor.centro.usuarios:
+
             tabla.insert(
                 "",
                 "end",
-                values=(usuario.usuario, usuario.rol)
+                values=(
+                    usuario.usuario,
+                    usuario.rol
+                )
             )
 
         ttk.Label(
             ventana,
-            text="Las contraseñas no se muestran ni se almacenan en texto plano.",
+            text="Las contrasenas no se muestran ni se almacenan en texto plano.",
             foreground="gray"
         ).pack(pady=8)
 
-    # ------------------------------------------------------
+    # ======================================================
     # CERRAR SESION
-    # ------------------------------------------------------
+    # ======================================================
 
     def cerrar_sesion(self):
-        if messagebox.askyesno(
-            "Cerrar sesión",
-            "¿Desea salir de su cuenta?"
-        ):
-            # Guardar los datos antes de salir.
-            self.gestor.centro.guardar_datos()
 
-            self.gestor.usuario_actual = None
-            self.mostrar_login()
+        if messagebox.askyesno(
+            "Cerrar sesion",
+            "Desea salir de su cuenta?"
+        ):
+
+            try:
+
+                self.gestor.centro.guardar_datos()
+
+                self.gestor.usuario_actual = None
+
+                self.mostrar_login()
+
+            except OSError as error:
+
+                messagebox.showerror(
+                    "Error de almacenamiento",
+                    f"No se pudieron guardar los datos:\n{error}"
+                )
 
 
 # ==========================================================
@@ -1162,16 +1653,21 @@ def main():
     """Punto de entrada del programa."""
 
     try:
+
         root = tk.Tk()
+
         AplicacionSistema(root)
+
         root.mainloop()
 
     except tk.TclError as error:
+
         print(
-            f"No se pudo iniciar la interfaz gráfica: {error}"
+            f"No se pudo iniciar la interfaz grafica: {error}"
         )
 
     except OSError as error:
+
         print(
             f"Error al guardar o recuperar los datos: {error}"
         )
@@ -1179,4 +1675,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

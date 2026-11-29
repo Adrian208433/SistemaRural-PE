@@ -1,0 +1,25 @@
+{
+    "pacientes": [
+        {
+            "codigo": "PAC-74DF3B56",
+            "nombre": "adrian",
+            "dni_hash": "7cda797d6fbbaa61f056980f3c3465e1736a6da28bd572d2a54f384cdab550c4",
+            "dni_ultimos_cuatro": "**9901",
+            "telefono": "926255826"
+        }
+    ],
+    "citas": [],
+    "atenciones": [],
+    "usuarios": [
+        {
+            "nombre": "Administrador",
+            "dni_hash": "fd26dac4343d9af755609685fd828eb45820e6b03a0539129d176d2eac91e5ec",
+            "dni_ultimos_cuatro": "0000",
+            "telefono": "000000000",
+            "usuario": "admin",
+            "salt": "19b65f8283e140335ca7c3fa435c6150",
+            "hash": "995ef8e44be120853fcf9b61ad8d725384f9f953f041b2740c63798f238d62f2",
+            "rol": "Administrador"
+        }
+    ]
+}
